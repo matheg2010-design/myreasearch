@@ -667,9 +667,15 @@ class FormHandler {
         }
 
         try {
-            // Simulate form submission (replace with actual endpoint)
-            await new Promise(resolve => setTimeout(resolve, 2000));
-            
+            const response = await fetch('/api/consultations', {
+                method: 'POST',
+                body: formData
+            });
+
+            if (!response.ok) {
+                throw new Error(`Consultation request failed: ${response.status}`);
+            }
+
             this.showSuccessMessage();
             form.reset();
             form.classList.remove('was-validated');
