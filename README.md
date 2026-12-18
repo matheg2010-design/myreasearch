@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # منصة بحثي - دليل التركيب والاستخدام
 
 ## نظرة عامة
@@ -16,9 +15,9 @@
 ## المتطلبات
 
 ### المتطلبات الأساسية
-- Node.js (الإصدار 14 أو أحدث)
+- Node.js (الإصدار 18 أو أحدث)
 - MySQL (الإصدار 5.7 أو أحدث)
-- npm (الإصدار 6 أو أحدث)
+- npm (الإصدار 9 أو أحدث)
 
 ### المتطلبات الاختيارية
 - بريد إلكتروني Gmail للإشعارات
@@ -28,8 +27,8 @@
 
 ### 1. تحميل الملفات
 ```bash
-git clone https://github.com/yourusername/bahithi-platform.git
-cd bahithi-platform
+git clone https://github.com/matheg2010-design/myreasearch.git
+cd myreasearch
 ```
 
 ### 2. تثبيت التبعيات
@@ -65,6 +64,9 @@ EMAIL_PASS=your-app-password
 # Server Configuration
 PORT=3000
 NODE_ENV=development
+WEBSITE_URL=http://localhost:3000
+ADMIN_EMAIL=support@bahithi.com
+ADMIN_TOKEN=change-me-long-random-token
 ```
 
 ### 4. تشغيل الخادم
@@ -88,19 +90,19 @@ http://localhost:3000
 ## هيكل الملفات
 
 ```
-bahithi-platform/
-├── public/                 # ملفات الواجهة الأمامية
-│   ├── index.html         # الصفحة الرئيسية
-│   ├── research-guide.html # دليل البحث
-│   ├── statistics.html     # الأدوات الإحصائية
-│   ├── support.html        # صفحة الدعم
-│   ├── main.js            # ملف JavaScript الرئيسي
-│   └── resources/         # الصور والموارد
-├── uploads/               # ملفات المستخدمين المرفوعة
+myreasearch/
+├── index.html             # الصفحة الرئيسية
+├── research-guide.html    # دليل البحث
+├── statistics.html        # الأدوات الإحصائية
+├── support.html           # صفحة الدعم
+├── main.js                # ملف JavaScript الرئيسي
+├── css/                   # ملفات التنسيق
+├── js/                    # وحدات JavaScript
+├── uploads/               # ملفات المستخدمين المرفوعة (لا تُرفع إلى Git)
 ├── server.js              # خادم Node.js
 ├── package.json           # إعدادات المشروع
-├── .env.example          # نموذج ملف الإعدادات
-└── README.md             # هذا الملف
+├── .env.example           # نموذج ملف الإعدادات
+└── README.md              # هذا الملف
 ```
 
 ## الإعدادات المتقدمة
@@ -145,13 +147,14 @@ DB_NAME=bahithi_platform
 ## الأمان
 
 ### نصائح الأمان المهمة
-1. **غيّر كلمات المرور الافتراضية**
-2. **استخدم HTTPS في الإنتاج**
-3. **حدث التبعيات بانتظام**:
+1. **لا ترفع ملف `.env` إلى Git أبدًا**؛ إذا وصل إلى مستودع عام فغيّر كل كلمات المرور والمفاتيح التي كانت فيه فورًا، لأن حذف الملف وحده لا يمحو تاريخ Git
+2. **غيّر كلمات المرور الافتراضية** وعيّن `ADMIN_TOKEN` طويلًا وعشوائيًا لحماية واجهات الإدارة
+3. **استخدم HTTPS في الإنتاج**
+4. **حدث التبعيات بانتظام**:
    ```bash
    npm update
    ```
-4. **أنشئ نسخ احتياطية من قاعدة البيانات**
+5. **أنشئ نسخ احتياطية من قاعدة البيانات**
 
 ### حماية الملفات المرفوعة
 - يتم فحص نوع الملفات قبل الرفع
@@ -175,7 +178,7 @@ npm restart
 mysqldump -u root -p bahithi_platform > backup.sql
 
 # نسخ احتياطي للملفات
-tar -czf backup.tar.gz public/ uploads/ server.js package.json
+tar -czf backup.tar.gz *.html css/ js/ main.js uploads/ server.js package.json
 ```
 
 ## استكشاف الأخطاء وإصلاحها
@@ -239,7 +242,3 @@ SHOW TABLES;
 **محمود محمد عبدالرحيم**  
 منصة بحثي - 2025  
 [www.bahithi.com](http://www.bahithi.com)
-=======
-# myresearchlab
-منصة بحثي
->>>>>>> f4bc3462ae400d788331412f55f02045a6dd1b2e

@@ -6,6 +6,7 @@ const express = require('express');
 const mysql = require('mysql2');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
 const multer = require('multer');
 const nodemailer = require('nodemailer');
 require('dotenv').config();
@@ -14,9 +15,24 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middleware
-app.use(cors());
-app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+// Same-origin pages do not need CORS. If the frontend is hosted elsewhere,
+// set WEBSITE_URL to that exact origin.
+app.use(cors({ origin: process.env.WEBSITE_URL || false }));
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+
+// Serve only the public site assets. Never expose the repository root:
+// it contains server code and configuration files.
+app.use('/css', express.static(path.join(__dirname, 'css')));
+app.use('/js', express.static(path.join(__dirname, 'js')));
+app.get('/main.js', (req, res) => {
+    res.sendFile(path.join(__dirname, 'main.js'));
+});
+for (const page of ['index.html', 'research-guide.html', 'statistics.html', 'support.html']) {
+    app.get(`/${page}`, (req, res) => {
+        res.sendFile(path.join(__dirname, page));
+    });
+}
 
 // Database Connection
 const db = mysql.createConnection({
@@ -104,9 +120,12 @@ function createTables() {
 }
 
 // File upload configuration
+const uploadsDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
-        cb(null, 'uploads/');
+        cb(null, uploadsDir);
     },
     filename: function (req, file, cb) {
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
@@ -139,11 +158,46 @@ const transporter = nodemailer.createTransport({
     }
 });
 
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function parseJsonField(value) {
+    if (Array.isArray(value)) return value;
+    if (!value) return [];
+    try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function requireAdmin(req, res, next) {
+    const configuredToken = process.env.ADMIN_TOKEN;
+    if (!configuredToken) {
+        return res.status(503).json({ error: 'Admin access is not configured' });
+    }
+    if (req.get('x-admin-token') !== configuredToken) {
+        return res.status(401).json({ error: 'Unauthorized' });
+    }
+    return next();
+}
+
 // Routes
+
+app.get('/healthz', (req, res) => {
+    res.json({ ok: true });
+});
 
 // Home route
 app.get('/', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    res.sendFile(path.join(__dirname, 'index.html'));
 });
 
 // Get all statistical tests
@@ -159,9 +213,9 @@ app.get('/api/statistical-tests', (req, res) => {
         // Parse JSON fields
         const tests = results.map(test => ({
             ...test,
-            conditions: JSON.parse(test.conditions || '[]'),
-            spss_steps: JSON.parse(test.spss_steps || '[]'),
-            excel_steps: JSON.parse(test.excel_steps || '[]')
+            conditions: parseJsonField(test.conditions),
+            spss_steps: parseJsonField(test.spss_steps),
+            excel_steps: parseJsonField(test.excel_steps)
         }));
         
         res.json(tests);
@@ -170,83 +224,101 @@ app.get('/api/statistical-tests', (req, res) => {
 
 // Submit consultation request
 app.post('/api/consultations', upload.single('attachment'), async (req, res) => {
+    const {
+        fullName,
+        email,
+        phone,
+        helpType,
+        university,
+        academicLevel,
+        message,
+        deadline
+    } = req.body || {};
+
+    const required = { fullName, email, helpType, message };
+    const missing = Object.entries(required)
+        .filter(([, value]) => !String(value || '').trim())
+        .map(([key]) => key);
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const emailIsValid = emailPattern.test(String(email || ''));
+    const deadlineIsValid = !deadline || !Number.isNaN(Date.parse(deadline));
+
+    if (missing.length || !emailIsValid || !deadlineIsValid) {
+        if (req.file) fs.unlink(req.file.path, () => {});
+        return res.status(400).json({
+            error: 'Invalid consultation request',
+            missing,
+            ...(!emailIsValid ? { invalidEmail: true } : {}),
+            ...(!deadlineIsValid ? { invalidDeadline: true } : {})
+        });
+    }
+
     try {
-        const {
-            fullName,
-            email,
-            phone,
-            helpType,
-            university,
-            academicLevel,
-            message,
-            deadline
-        } = req.body;
-        
         const attachmentPath = req.file ? req.file.path : null;
-        
-        // Prepare consultation data
         const consultationData = {
             id: Date.now(),
-            fullName,
-            email,
-            phone,
-            helpType,
-            university,
-            academicLevel,
-            message,
+            fullName: String(fullName).trim(),
+            email: String(email).trim(),
+            phone: phone ? String(phone).trim() : null,
+            helpType: String(helpType).trim(),
+            university: university ? String(university).trim() : null,
+            academicLevel: academicLevel ? String(academicLevel).trim() : null,
+            message: String(message).trim(),
             attachmentPath,
-            deadline,
+            deadline: deadline || null,
             status: 'pending'
         };
-        
-        // Send email notification
-        await sendConsultationEmail(consultationData);
-        
-        // Try to save to database if connected
-        if (db.state === 'authenticated' || db.state === 'connected') {
+
+        const emailSent = await sendConsultationEmail(consultationData);
+
+        const savedToDatabase = await new Promise((resolve) => {
+            if (db.state !== 'authenticated' && db.state !== 'connected') {
+                return resolve(false);
+            }
             const query = `
-                INSERT INTO consultations 
+                INSERT INTO consultations
                 (full_name, email, phone, help_type, university, academic_level, message, attachment_path, deadline)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             `;
-            
             const values = [
-                fullName,
-                email,
-                phone,
-                helpType,
-                university,
-                academicLevel,
-                message,
+                consultationData.fullName,
+                consultationData.email,
+                consultationData.phone,
+                consultationData.helpType,
+                consultationData.university,
+                consultationData.academicLevel,
+                consultationData.message,
                 attachmentPath,
-                deadline || null
+                consultationData.deadline
             ];
-            
-            db.query(query, values, (err, result) => {
+            db.query(query, values, (err) => {
                 if (err) {
                     console.warn('Warning: Could not save to database:', err.message);
-                } else {
-                    console.log('Consultation saved to database with ID:', result.insertId);
+                    return resolve(false);
                 }
+                return resolve(true);
             });
-        } else {
-            console.log('Database not available. Consultation saved via email only.');
+        });
+
+        if (!emailSent && !savedToDatabase) {
+            return res.status(503).json({
+                error: 'Consultation could not be delivered or saved. Please try again later.'
+            });
         }
-        
-        res.json({ 
-            success: true, 
-            message: 'Consultation request submitted successfully. Check your email for confirmation.',
+
+        return res.status(201).json({
+            success: true,
+            message: 'Consultation request submitted successfully.',
             id: consultationData.id
         });
-        
     } catch (error) {
         console.error('Error processing consultation request:', error);
-        res.status(500).json({ error: 'Internal server error' });
+        return res.status(500).json({ error: 'Internal server error' });
     }
 });
 
 // Get consultation status
-app.get('/api/consultations/:id', (req, res) => {
+app.get('/api/consultations/:id', requireAdmin, (req, res) => {
     const consultationId = req.params.id;
     
     const query = 'SELECT * FROM consultations WHERE id = ?';
@@ -266,7 +338,7 @@ app.get('/api/consultations/:id', (req, res) => {
 });
 
 // Update user information
-app.post('/api/users', (req, res) => {
+app.post('/api/users', requireAdmin, (req, res) => {
     const { email, fullName, phone, university, academicLevel } = req.body;
     
     const query = `
@@ -297,26 +369,33 @@ async function sendConsultationEmail(consultation) {
         // Email to consultant (Mahmood)
         const consultantMail = {
             from: process.env.EMAIL_USER,
-            to: 'support@bahithi.com',
-            subject: `طلب استشارة جديد - ${consultation.fullName}`,
+            to: process.env.ADMIN_EMAIL || 'support@bahithi.com',
+            subject: `طلب استشارة جديد - ${escapeHtml(consultation.fullName)}`,
             html: `
                 <div style="direction: rtl; text-align: right; font-family: Arial, sans-serif;">
                     <h2>طلب استشارة جديد</h2>
-                    <p><strong>رقم الطلب:</strong> #${consultation.id}</p>
-                    <p><strong>الاسم:</strong> ${consultation.fullName}</p>
-                    <p><strong>البريد الإلكتروني:</strong> ${consultation.email}</p>
-                    <p><strong>الهاتف:</strong> ${consultation.phone || 'غير محدد'}</p>
-                    <p><strong>نوع المساعدة:</strong> ${consultation.helpType}</p>
-                    <p><strong>الجامعة:</strong> ${consultation.university || 'غير محددة'}</p>
-                    <p><strong>المستوى الأكاديمي:</strong> ${consultation.academicLevel || 'غير محدد'}</p>
-                    <p><strong>الموعد النهائي:</strong> ${consultation.deadline || 'غير محدد'}</p>
+                    <p><strong>رقم الطلب:</strong> #${escapeHtml(consultation.id)}</p>
+                    <p><strong>الاسم:</strong> ${escapeHtml(consultation.fullName)}</p>
+                    <p><strong>البريد الإلكتروني:</strong> ${escapeHtml(consultation.email)}</p>
+                    <p><strong>الهاتف:</strong> ${escapeHtml(consultation.phone || 'غير محدد')}</p>
+                    <p><strong>نوع المساعدة:</strong> ${escapeHtml(consultation.helpType)}</p>
+                    <p><strong>الجامعة:</strong> ${escapeHtml(consultation.university || 'غير محددة')}</p>
+                    <p><strong>المستوى الأكاديمي:</strong> ${escapeHtml(consultation.academicLevel || 'غير محدد')}</p>
+                    <p><strong>الموعد النهائي:</strong> ${escapeHtml(consultation.deadline || 'غير محدد')}</p>
                     <hr>
                     <h3>تفاصيل الطلب:</h3>
-                    <p>${consultation.message}</p>
+                    <p>${escapeHtml(consultation.message).replace(/\n/g, '<br>')}</p>
                 </div>
             `
         };
         
+        if (consultation.attachmentPath) {
+            consultantMail.attachments = [{
+                filename: path.basename(consultation.attachmentPath),
+                path: consultation.attachmentPath
+            }];
+        }
+
         // Email to user
         const userMail = {
             from: process.env.EMAIL_USER,
@@ -325,10 +404,10 @@ async function sendConsultationEmail(consultation) {
             html: `
                 <div style="direction: rtl; text-align: right; font-family: Arial, sans-serif;">
                     <h2>شكراً لتواصلك معنا</h2>
-                    <p>عزيزي/عزيزتي ${consultation.fullName},</p>
+                    <p>عزيزي/عزيزتي ${escapeHtml(consultation.fullName)},</p>
                     <p>تم استلام طلبك بنجاح وسأقوم بالرد عليك خلال 24-48 ساعة.</p>
-                    <p><strong>رقم الطلب:</strong> #${consultation.id}</p>
-                    <p><strong>نوع المساعدة المطلوبة:</strong> ${consultation.helpType}</p>
+                    <p><strong>رقم الطلب:</strong> #${escapeHtml(consultation.id)}</p>
+                    <p><strong>نوع المساعدة المطلوبة:</strong> ${escapeHtml(consultation.helpType)}</p>
                     <hr>
                     <p>إذا كان لديك أي استفسار عاجل، يمكنك الاتصال بي مباشرة على:</p>
                     <p><strong>الهاتف:</strong> +96894764758</p>
@@ -343,9 +422,10 @@ async function sendConsultationEmail(consultation) {
         await transporter.sendMail(userMail);
         
         console.log('Email notifications sent successfully');
-        
+        return true;
     } catch (error) {
         console.error('Error sending email:', error);
+        return false;
     }
 }
 
@@ -464,7 +544,12 @@ setTimeout(() => {
 // Error handling middleware
 app.use((err, req, res, next) => {
     console.error(err.stack);
-    res.status(500).json({ error: 'Something went wrong!' });
+    const status = err instanceof multer.MulterError || /Only images/.test(err.message || '')
+        ? 400
+        : 500;
+    res.status(status).json({
+        error: status === 400 ? err.message : 'Something went wrong!'
+    });
 });
 
 // Start server
